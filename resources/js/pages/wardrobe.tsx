@@ -87,6 +87,24 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
     const [aiSuggestion, setAiSuggestion] = useState<any>(null);
     const [suggestionLoading, setSuggestionLoading] = useState(false);
     const [locationPermission, setLocationPermission] = useState<'granted' | 'denied' | 'prompt' | 'unknown'>('unknown');
+    const [savedOutfits, setSavedOutfits] = useState<any[]>([]);
+    const [isSaveOutfitOpen, setIsSaveOutfitOpen] = useState(false);
+    const [selectedOutfitItems, setSelectedOutfitItems] = useState<WardrobeItem[]>([]);
+    const [mlConfidence, setMlConfidence] = useState<number>(0);
+    const [isPreferencesOpen, setIsPreferencesOpen] = useState(false);
+    const [isSavingPreferences, setIsSavingPreferences] = useState(false);
+    const [selectedForToday, setSelectedForToday] = useState<number[]>([]);
+    const [isWearingOutfit, setIsWearingOutfit] = useState(false);
+    const [maxRecommendations, setMaxRecommendations] = useState(6); // Configurable number of recommendations
+    const [userPreferences, setUserPreferences] = useState({
+        preferredColors: [] as string[],
+        preferredCategories: [] as string[],
+        preferredBrands: [] as string[],
+        preferredOccasions: [] as string[],
+        styleNotes: '',
+        avoidColors: [] as string[],
+        avoidCategories: [] as string[],
+    });
 
     // Handle dialog scroll behavior
     useEffect(() => {
@@ -146,6 +164,8 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
             
             const data = await response.json();
             setWeather(data);
+            setSuccessMessage('Weather updated successfully! 🌤️');
+            setTimeout(() => setSuccessMessage(null), 3000);
         } catch (error) {
             console.error('Weather fetch error:', error);
             
@@ -159,6 +179,8 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                 if (response.ok) {
                     const data = await response.json();
                     setWeather(data);
+                    setSuccessMessage('Weather updated (using default location) 🌤️');
+                    setTimeout(() => setSuccessMessage(null), 3000);
                 } else {
                     throw new Error('Fallback weather fetch failed');
                 }
@@ -171,27 +193,91 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                     weather: [{ main: 'Clouds', description: 'overcast clouds', icon: '04d' }],
                     wind: { speed: 8 }
                 });
+                setSuccessMessage('Using demo weather data 🌤️');
+                setTimeout(() => setSuccessMessage(null), 3000);
             }
         } finally {
             setWeatherLoading(false);
         }
     };
 
-    // Generate AI outfit suggestion
-    const generateAISuggestion = () => {
+    // Generate AI outfit suggestion with ML integration
+    const generateAISuggestion = async () => {
         setSuggestionLoading(true);
         
-        setTimeout(() => {
-            if (!weather || !wardrobeItems.length) {
+        try {
+            if (!wardrobeItems.length) {
                 setAiSuggestion({
                     message: "Add some items to your wardrobe to get personalized suggestions!",
                     items: [],
                     reason: "No items available"
                 });
                 setSuggestionLoading(false);
+                setSuccessMessage('Please add some wardrobe items first! 👕');
+                setTimeout(() => setSuccessMessage(null), 3000);
                 return;
             }
 
+            if (!weather) {
+                setSuccessMessage('Fetching weather data first... 🌤️');
+                setTimeout(() => setSuccessMessage(null), 2000);
+                await fetchWeather();
+            }
+
+            // Check local storage cache first
+            const cacheKey = `ai_recommendations_${weather.main.temp}_${weather.weather[0].main}_${maxRecommendations}`;
+            const cached = localStorage.getItem(cacheKey);
+            const cacheTime = localStorage.getItem(`${cacheKey}_time`);
+            
+            if (cached && cacheTime && Date.now() - parseInt(cacheTime) < 3600000) { // 1 hour cache
+                const cachedData = JSON.parse(cached);
+                setAiSuggestion(cachedData.suggestion);
+                setMlConfidence(cachedData.mlConfidence);
+                setSuggestionLoading(false);
+                return;
+            }
+
+            // Call ML API
+            const response = await fetch('/api/ai-recommendations', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',
+                },
+                body: JSON.stringify({
+                    weather: weather,
+                    occasion: 'casual', // Default occasion, can be made dynamic
+                    max_recommendations: maxRecommendations
+                })
+            });
+
+            if (response.ok) {
+                const data = await response.json();
+                
+                if (data.success) {
+                    setAiSuggestion(data.recommendations);
+                    setMlConfidence(data.ml_confidence);
+                    
+                    // Cache the result
+                    localStorage.setItem(cacheKey, JSON.stringify({
+                        suggestion: data.recommendations,
+                        mlConfidence: data.ml_confidence
+                    }));
+                    localStorage.setItem(`${cacheKey}_time`, Date.now().toString());
+                    
+                    setSuccessMessage('AI recommendations generated successfully! 🤖✨');
+                    setTimeout(() => setSuccessMessage(null), 3000);
+                } else {
+                    throw new Error(data.message || 'Failed to get recommendations');
+                }
+            } else {
+                throw new Error('API request failed');
+            }
+
+        } catch (error) {
+            console.error('ML API Error:', error);
+            
+            // Fallback to weather-based recommendations
             const temp = weather.main.temp;
             const condition = weather.weather[0].main.toLowerCase();
             const windSpeed = weather.wind.speed;
@@ -215,7 +301,7 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                     item.category.toLowerCase().includes('shirt') || 
                     item.category.toLowerCase().includes('dress') ||
                     item.category.toLowerCase().includes('shorts')
-                ).slice(0, 3);
+                ).slice(0, maxRecommendations);
             } else if (temp < 15) {
                 suggestion.message = "It's chilly! Layer up with warm clothing.";
                 suggestion.reason = "Low temperature detected";
@@ -223,11 +309,11 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                     item.category.toLowerCase().includes('shirt') || 
                     item.category.toLowerCase().includes('pants') ||
                     item.category.toLowerCase().includes('dress')
-                ).slice(0, 3);
+                ).slice(0, maxRecommendations);
             } else {
                 suggestion.message = "Perfect weather! Choose comfortable, versatile pieces.";
                 suggestion.reason = "Moderate temperature";
-                suggestion.items = wardrobeItems.slice(0, 3);
+                suggestion.items = wardrobeItems.slice(0, maxRecommendations);
             }
 
             // Weather condition adjustments
@@ -236,7 +322,7 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                 suggestion.items = suggestion.items.filter((item: WardrobeItem) => 
                     item.category.toLowerCase().includes('jacket') ||
                     item.category.toLowerCase().includes('coat')
-                ).concat(suggestion.items).slice(0, 3);
+                ).concat(suggestion.items).slice(0, maxRecommendations);
             }
 
             if (windSpeed > 10) {
@@ -244,8 +330,10 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
             }
 
             setAiSuggestion(suggestion);
+            setMlConfidence(0.3); // Lower confidence for fallback
+        } finally {
             setSuggestionLoading(false);
-        }, 1500); // Simulate AI processing time
+        }
     };
 
     // Load weather and generate suggestion on component mount
@@ -258,6 +346,268 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
             generateAISuggestion();
         }
     }, [weather, wardrobeItems]);
+
+    // Load saved outfits and preferences on component mount
+    useEffect(() => {
+        loadSavedOutfits();
+        loadUserPreferences();
+    }, []);
+
+    // Load saved outfits from API
+    const loadSavedOutfits = async () => {
+        try {
+            const response = await fetch('/api/outfits/saved');
+            if (response.ok) {
+                const data = await response.json();
+                if (data.success) {
+                    setSavedOutfits(data.outfits);
+                }
+            }
+        } catch (error) {
+            console.error('Error loading saved outfits:', error);
+        }
+    };
+
+    // Save outfit combination
+    const saveOutfit = async (outfitData: any) => {
+        try {
+            const response = await fetch('/api/outfits/save', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',
+                },
+                body: JSON.stringify(outfitData)
+            });
+
+            if (response.ok) {
+                const data = await response.json();
+                if (data.success) {
+                    setSuccessMessage('Outfit saved successfully! ✨');
+                    setTimeout(() => setSuccessMessage(null), 3000);
+                    loadSavedOutfits(); // Refresh saved outfits list
+                    return true;
+                }
+            }
+            return false;
+        } catch (error) {
+            console.error('Error saving outfit:', error);
+            return false;
+        }
+    };
+
+    // Submit feedback on recommendation
+    const submitFeedback = async (feedbackType: string, outfitId?: number) => {
+        try {
+            const response = await fetch('/api/outfits/feedback', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',
+                },
+                body: JSON.stringify({
+                    saved_outfit_id: outfitId,
+                    feedback_type: feedbackType,
+                    recommendation_context: {
+                        weather: weather,
+                        ml_confidence: mlConfidence,
+                        timestamp: new Date().toISOString()
+                    }
+                })
+            });
+
+            if (response.ok) {
+                const data = await response.json();
+                if (data.success) {
+                    // Show different messages based on feedback type
+                    const messages = {
+                        'liked': '👍 Thanks! We\'ll show you more similar styles.',
+                        'wore_this': '👕 Awesome! This helps us learn your style preferences.',
+                        'not_for_me': '👎 Got it! We\'ll avoid similar recommendations.',
+                        'saved': '💾 Outfit saved! We\'ll use this for better recommendations.',
+                        'shared': '📤 Thanks for sharing! This helps improve our AI.'
+                    };
+                    
+                    setSuccessMessage(messages[feedbackType as keyof typeof messages] || 'Feedback submitted! Thank you for helping improve recommendations.');
+                    setTimeout(() => setSuccessMessage(null), 4000);
+                    
+                    // If it's positive feedback, refresh recommendations to show more similar items
+                    if (['liked', 'wore_this', 'saved'].includes(feedbackType)) {
+                        setTimeout(() => {
+                            generateAISuggestion();
+                        }, 2000);
+                    }
+                }
+            } else {
+                setSuccessMessage('Failed to submit feedback. Please try again.');
+                setTimeout(() => setSuccessMessage(null), 3000);
+            }
+        } catch (error) {
+            console.error('Error submitting feedback:', error);
+            setSuccessMessage('Error submitting feedback. Please try again.');
+            setTimeout(() => setSuccessMessage(null), 3000);
+        }
+    };
+
+    // Handle save this look button
+    const handleSaveThisLook = () => {
+        if (aiSuggestion?.items && aiSuggestion.items.length > 0) {
+            setSelectedOutfitItems(aiSuggestion.items);
+            setIsSaveOutfitOpen(true);
+        } else {
+            setSuccessMessage('No recommendations to save. Get some recommendations first! 💡');
+            setTimeout(() => setSuccessMessage(null), 3000);
+        }
+    };
+
+    // Load user preferences from API
+    const loadUserPreferences = async () => {
+        try {
+            const response = await fetch('/api/user-preferences');
+            if (response.ok) {
+                const data = await response.json();
+                if (data.success) {
+                    setUserPreferences(data.preferences);
+                }
+            }
+        } catch (error) {
+            console.error('Error loading preferences:', error);
+        }
+    };
+
+    // Save user preferences
+    const saveUserPreferences = async (preferences: any) => {
+        setIsSavingPreferences(true);
+        try {
+            console.log('Saving preferences:', preferences);
+            
+            // Get CSRF token
+            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || 
+                             document.querySelector('input[name="_token"]')?.getAttribute('value') || '';
+            
+            const response = await fetch('/api/user-preferences', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: JSON.stringify({ preferences })
+            });
+
+            console.log('Response status:', response.status);
+            
+            if (response.ok) {
+                const data = await response.json();
+                console.log('Response data:', data);
+                
+                if (data.success) {
+                    setSuccessMessage('Preferences saved successfully! 🎨');
+                    setTimeout(() => setSuccessMessage(null), 3000);
+                    return true;
+                } else {
+                    setSuccessMessage(`Error: ${data.message || 'Failed to save preferences'}`);
+                    setTimeout(() => setSuccessMessage(null), 5000);
+                    return false;
+                }
+            } else {
+                const errorData = await response.json().catch(() => ({}));
+                setSuccessMessage(`Error ${response.status}: ${errorData.message || 'Failed to save preferences'}`);
+                setTimeout(() => setSuccessMessage(null), 5000);
+                return false;
+            }
+        } catch (error) {
+            console.error('Error saving preferences:', error);
+            setSuccessMessage('Network error: Failed to save preferences. Please try again.');
+            setTimeout(() => setSuccessMessage(null), 5000);
+            return false;
+        } finally {
+            setIsSavingPreferences(false);
+        }
+    };
+
+    // Handle preference toggle
+    const togglePreference = (type: string, value: string) => {
+        setUserPreferences(prev => {
+            const currentArray = prev[type as keyof typeof prev] as string[];
+            const newArray = currentArray.includes(value)
+                ? currentArray.filter(item => item !== value)
+                : [...currentArray, value];
+            
+            return {
+                ...prev,
+                [type]: newArray
+            };
+        });
+    };
+
+    // Clear cache and refresh recommendations
+    const clearCacheAndRefresh = async () => {
+        // Clear all AI recommendation cache
+        const keys = Object.keys(localStorage);
+        keys.forEach(key => {
+            if (key.startsWith('ai_recommendations_')) {
+                localStorage.removeItem(key);
+                localStorage.removeItem(`${key}_time`);
+            }
+        });
+        
+        setSuccessMessage('Cache cleared! Generating fresh recommendations... 🔄');
+        setTimeout(() => setSuccessMessage(null), 2000);
+        
+        // Generate new suggestions
+        await generateAISuggestion();
+    };
+
+    // Handle item selection for today's outfit
+    const toggleItemSelection = (itemId: number) => {
+        setSelectedForToday(prev => {
+            if (prev.includes(itemId)) {
+                return prev.filter(id => id !== itemId);
+            } else {
+                return [...prev, itemId];
+            }
+        });
+    };
+
+    // Mark selected items as worn today
+    const markAsWornToday = async () => {
+        if (selectedForToday.length === 0) {
+            setSuccessMessage('Please select at least one item to wear! 👕');
+            setTimeout(() => setSuccessMessage(null), 3000);
+            return;
+        }
+
+        try {
+            // Submit feedback for each selected item
+            for (const itemId of selectedForToday) {
+                await submitFeedback('wore_this', itemId);
+            }
+
+            setIsWearingOutfit(true);
+            setSuccessMessage(`Great choice! You're wearing ${selectedForToday.length} item(s) today! 👔✨`);
+            setTimeout(() => setSuccessMessage(null), 4000);
+
+            // Clear selection after a delay
+            setTimeout(() => {
+                setSelectedForToday([]);
+                setIsWearingOutfit(false);
+            }, 5000);
+
+        } catch (error) {
+            console.error('Error marking items as worn:', error);
+            setSuccessMessage('Error marking items as worn. Please try again.');
+            setTimeout(() => setSuccessMessage(null), 3000);
+        }
+    };
+
+    // Clear today's selection
+    const clearTodaySelection = () => {
+        setSelectedForToday([]);
+        setIsWearingOutfit(false);
+        setSuccessMessage('Selection cleared! You can choose again. 🔄');
+        setTimeout(() => setSuccessMessage(null), 3000);
+    };
     
     const { data, setData, post, put, delete: destroy, processing, errors, reset } = useForm({
         name: '',
@@ -472,6 +822,32 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                             <ArrowLeft className="h-4 w-4" />
                             <span>Back to Dashboard</span>
                         </Link>
+                        <div className="flex items-center space-x-2">
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setIsPreferencesOpen(true)}
+                                className="flex items-center space-x-2"
+                            >
+                                <Sparkles className="h-4 w-4" />
+                                <span>Style Preferences</span>
+                            </Button>
+                            <div className="flex items-center space-x-2">
+                                <Label className="text-sm text-gray-600 dark:text-gray-400">Show:</Label>
+                                <Select value={maxRecommendations.toString()} onValueChange={(value) => setMaxRecommendations(parseInt(value))}>
+                                    <SelectTrigger className="w-20 h-8">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="3">3</SelectItem>
+                                        <SelectItem value="6">6</SelectItem>
+                                        <SelectItem value="9">9</SelectItem>
+                                        <SelectItem value="12">12</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                                <span className="text-sm text-gray-600 dark:text-gray-400">items</span>
+                            </div>
+                        </div>
                     </div>
                     <div className="text-center">
                         <div className="mx-auto w-16 h-16 bg-purple-100 dark:bg-purple-900/30 rounded-full flex items-center justify-center">
@@ -896,23 +1272,27 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                                                     size="sm"
                                                     onClick={fetchWeather}
                                                     disabled={weatherLoading}
+                                                    className="hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 transition-all duration-200"
                                                 >
                                                     <RefreshCw className={`h-4 w-4 mr-2 ${weatherLoading ? 'animate-spin' : ''}`} />
-                                                    Weather
+                                                    {weatherLoading ? 'Updating...' : 'Weather'}
                                                 </Button>
                                                 <Button
                                                     variant="outline"
                                                     size="sm"
-                                                    onClick={generateAISuggestion}
+                                                    onClick={clearCacheAndRefresh}
                                                     disabled={suggestionLoading || !wardrobeItems.length}
+                                                    className="hover:bg-purple-50 hover:border-purple-300 hover:text-purple-700 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
                                                 >
                                                     <RefreshCw className={`h-4 w-4 mr-2 ${suggestionLoading ? 'animate-spin' : ''}`} />
-                                                    Refresh
+                                                    {suggestionLoading ? 'Generating...' : 'Refresh'}
                                                 </Button>
                                                 <Button
                                                     variant="outline"
                                                     size="sm"
                                                     disabled={!aiSuggestion?.items?.length}
+                                                    onClick={handleSaveThisLook}
+                                                    className="hover:bg-green-50 hover:border-green-300 hover:text-green-700 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
                                                 >
                                                     <Save className="h-4 w-4 mr-2" />
                                                     Save Look
@@ -931,7 +1311,21 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                                         ) : aiSuggestion ? (
                                             <div className="space-y-4">
                                                 <div className="p-4 bg-white dark:bg-gray-800 rounded-lg border">
-                                                    <p className="text-gray-900 dark:text-white mb-2">{aiSuggestion.message}</p>
+                                                    <div className="flex items-start justify-between mb-2">
+                                                        <p className="text-gray-900 dark:text-white flex-1">{aiSuggestion.message}</p>
+                                                        {mlConfidence > 0 && (
+                                                            <div className="ml-4 flex items-center space-x-2">
+                                                                <div className="text-xs text-gray-500">ML Confidence:</div>
+                                                                <div className={`px-2 py-1 rounded-full text-xs font-medium ${
+                                                                    mlConfidence > 0.7 ? 'bg-green-100 text-green-800' :
+                                                                    mlConfidence > 0.4 ? 'bg-yellow-100 text-yellow-800' :
+                                                                    'bg-gray-100 text-gray-800'
+                                                                }`}>
+                                                                    {Math.round(mlConfidence * 100)}%
+                                                                </div>
+                                                            </div>
+                                                        )}
+                                                    </div>
                                                     <p className="text-sm text-gray-600 dark:text-gray-400">
                                                         <strong>Reason:</strong> {aiSuggestion.reason}
                                                     </p>
@@ -939,19 +1333,56 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                                                 
                                                 {aiSuggestion.items && aiSuggestion.items.length > 0 ? (
                                                     <div>
-                                                        <h5 className="font-medium text-gray-900 dark:text-white mb-3">Recommended Items:</h5>
-                                                        <div className="grid gap-3 md:grid-cols-3">
+                                                        <div className="flex items-center justify-between mb-3">
+                                                            <h5 className="font-medium text-gray-900 dark:text-white">Recommended Items:</h5>
+                                                            {selectedForToday.length > 0 && (
+                                                                <div className="flex items-center space-x-2">
+                                                                    <span className="text-sm text-gray-600 dark:text-gray-400">
+                                                                        {selectedForToday.length} selected
+                                                                    </span>
+                                                                    <Button
+                                                                        variant="outline"
+                                                                        size="sm"
+                                                                        onClick={clearTodaySelection}
+                                                                        className="text-xs"
+                                                                    >
+                                                                        Clear
+                                                                    </Button>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                        <div className={`grid gap-3 ${
+                                                            maxRecommendations <= 3 ? 'md:grid-cols-3' :
+                                                            maxRecommendations <= 6 ? 'md:grid-cols-2 lg:grid-cols-3' :
+                                                            maxRecommendations <= 9 ? 'md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4' :
+                                                            'md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5'
+                                                        }`}>
                                                             {aiSuggestion.items.map((item: WardrobeItem, index: number) => (
-                                                                <div key={item.id || index} className="flex items-center space-x-3 p-3 bg-white dark:bg-gray-800 rounded-lg border">
-                                                                    <div className="w-12 h-12 bg-gray-100 dark:bg-gray-700 rounded-lg flex items-center justify-center">
-                                                                        {item.image_url ? (
-                                                                            <img 
-                                                                                src={item.image_url} 
-                                                                                alt={item.name}
-                                                                                className="w-full h-full object-cover rounded-lg"
-                                                                            />
-                                                                        ) : (
-                                                                            <Shirt className="h-6 w-6 text-gray-400" />
+                                                                <div 
+                                                                    key={item.id || index} 
+                                                                    className={`flex items-center space-x-3 p-3 rounded-lg border transition-all duration-200 cursor-pointer ${
+                                                                        selectedForToday.includes(item.id) 
+                                                                            ? 'bg-blue-50 dark:bg-blue-900/20 border-blue-300 dark:border-blue-700 ring-2 ring-blue-200 dark:ring-blue-800' 
+                                                                            : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-750'
+                                                                    }`}
+                                                                    onClick={() => toggleItemSelection(item.id)}
+                                                                >
+                                                                    <div className="relative">
+                                                                        <div className="w-12 h-12 bg-gray-100 dark:bg-gray-700 rounded-lg flex items-center justify-center">
+                                                                            {item.image_url ? (
+                                                                                <img 
+                                                                                    src={item.image_url} 
+                                                                                    alt={item.name}
+                                                                                    className="w-full h-full object-cover rounded-lg"
+                                                                                />
+                                                                            ) : (
+                                                                                <Shirt className="h-6 w-6 text-gray-400" />
+                                                                            )}
+                                                                        </div>
+                                                                        {selectedForToday.includes(item.id) && (
+                                                                            <div className="absolute -top-1 -right-1 w-5 h-5 bg-blue-600 rounded-full flex items-center justify-center">
+                                                                                <span className="text-white text-xs">✓</span>
+                                                                            </div>
                                                                         )}
                                                                     </div>
                                                                     <div className="flex-1 min-w-0">
@@ -961,9 +1392,96 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                                                                         <p className="text-xs text-gray-600 dark:text-gray-400">
                                                                             {item.brand} • {item.category}
                                                                         </p>
+                                                                        {selectedForToday.includes(item.id) && (
+                                                                            <p className="text-xs text-blue-600 dark:text-blue-400 font-medium">
+                                                                                Selected for today
+                                                                            </p>
+                                                                        )}
                                                                     </div>
                                                                 </div>
                                                             ))}
+                                                        </div>
+                                                        
+                                                        {/* Action Buttons for Selected Items */}
+                                                        {selectedForToday.length > 0 && (
+                                                            <div className="mt-4 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-700">
+                                                                <div className="flex items-center justify-between">
+                                                                    <div className="flex items-center space-x-2">
+                                                                        <div className="w-8 h-8 bg-blue-600 rounded-full flex items-center justify-center">
+                                                                            <Shirt className="h-4 w-4 text-white" />
+                                                                        </div>
+                                                                        <div>
+                                                                            <p className="text-sm font-medium text-gray-900 dark:text-white">
+                                                                                Ready to wear {selectedForToday.length} item{selectedForToday.length > 1 ? 's' : ''}?
+                                                                            </p>
+                                                                            <p className="text-xs text-gray-600 dark:text-gray-400">
+                                                                                Click "Wear This Outfit" to mark as worn today
+                                                                            </p>
+                                                                        </div>
+                                                                    </div>
+                                                                    <div className="flex space-x-2">
+                                                                        <Button
+                                                                            variant="outline"
+                                                                            size="sm"
+                                                                            onClick={clearTodaySelection}
+                                                                            className="text-gray-600 hover:text-gray-700"
+                                                                        >
+                                                                            Change
+                                                                        </Button>
+                                                                        <Button
+                                                                            size="sm"
+                                                                            onClick={markAsWornToday}
+                                                                            disabled={isWearingOutfit}
+                                                                            className="bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50"
+                                                                        >
+                                                                            {isWearingOutfit ? (
+                                                                                <>
+                                                                                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2"></div>
+                                                                                    Wearing...
+                                                                                </>
+                                                                            ) : (
+                                                                                <>
+                                                                                    <Shirt className="h-4 w-4 mr-2" />
+                                                                                    Wear This Outfit
+                                                                                </>
+                                                                            )}
+                                                                        </Button>
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+                                                        )}
+                                                        
+                                                        {/* Feedback Buttons */}
+                                                        <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
+                                                            <div className="flex items-center justify-between">
+                                                                <span className="text-sm text-gray-600 dark:text-gray-400">How was this recommendation?</span>
+                                                                <div className="flex space-x-2">
+                                                                    <Button
+                                                                        variant="outline"
+                                                                        size="sm"
+                                                                        onClick={() => submitFeedback('liked')}
+                                                                        className="text-green-600 hover:text-green-700 hover:bg-green-50"
+                                                                    >
+                                                                        👍 Liked
+                                                                    </Button>
+                                                                    <Button
+                                                                        variant="outline"
+                                                                        size="sm"
+                                                                        onClick={() => submitFeedback('wore_this')}
+                                                                        className="text-blue-600 hover:text-blue-700 hover:bg-blue-50"
+                                                                    >
+                                                                        👕 Wore This
+                                                                    </Button>
+                                                                    <Button
+                                                                        variant="outline"
+                                                                        size="sm"
+                                                                        onClick={() => submitFeedback('not_for_me')}
+                                                                        className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                                                                    >
+                                                                        👎 Not For Me
+                                                                    </Button>
+                                                                </div>
+                                                            </div>
                                                         </div>
                                                     </div>
                                                 ) : (
@@ -988,7 +1506,270 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                             </CardContent>
                         </Card>
 
-                        {/* Container 2: Items Display */}
+                        {/* Container 4: Today's Outfit */}
+                        {isWearingOutfit && selectedForToday.length > 0 && (
+                            <Card className="border-green-200 dark:border-green-700 bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20">
+                                <CardHeader>
+                                    <CardTitle className="text-xl flex items-center space-x-2">
+                                        <Shirt className="h-5 w-5 text-green-600" />
+                                        <span>Today's Outfit</span>
+                                    </CardTitle>
+                                    <CardDescription>What you're wearing today</CardDescription>
+                                </CardHeader>
+                                <CardContent>
+                                    <div className="flex items-center space-x-3 p-4 bg-white dark:bg-gray-800 rounded-lg border">
+                                        <div className="w-12 h-12 bg-green-100 dark:bg-green-800 rounded-full flex items-center justify-center">
+                                            <Shirt className="h-6 w-6 text-green-600" />
+                                        </div>
+                                        <div className="flex-1">
+                                            <p className="text-sm font-medium text-gray-900 dark:text-white">
+                                                You're wearing {selectedForToday.length} item{selectedForToday.length > 1 ? 's' : ''} from today's recommendations
+                                            </p>
+                                            <p className="text-xs text-gray-600 dark:text-gray-400">
+                                                Great choice! This helps the AI learn your preferences.
+                                            </p>
+                                        </div>
+                                        <Button
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={clearTodaySelection}
+                                            className="text-green-600 hover:text-green-700 hover:bg-green-50"
+                                        >
+                                            Change Outfit
+                                        </Button>
+                                    </div>
+                                </CardContent>
+                            </Card>
+                        )}
+
+                        {/* Container 5: Style Preferences */}
+                        <Card className="border-gray-200 dark:border-gray-700">
+                            <CardHeader>
+                                <CardTitle className="text-xl flex items-center space-x-2">
+                                    <Sparkles className="h-5 w-5 text-indigo-600" />
+                                    <span>Style Preferences</span>
+                                </CardTitle>
+                                <CardDescription>Help us understand your style better for more accurate recommendations</CardDescription>
+                            </CardHeader>
+                            <CardContent>
+                                <div className="grid gap-4 md:grid-cols-2">
+                                    {/* Quick Preference Buttons */}
+                                    <div>
+                                        <h4 className="font-medium text-gray-900 dark:text-white mb-3">Quick Feedback</h4>
+                                        <div className="space-y-2">
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={() => submitFeedback('liked')}
+                                                className="w-full justify-start text-green-600 hover:text-green-700 hover:bg-green-50"
+                                            >
+                                                👍 I like this style
+                                            </Button>
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={() => submitFeedback('not_for_me')}
+                                                className="w-full justify-start text-red-600 hover:text-red-700 hover:bg-red-50"
+                                            >
+                                                👎 Not my style
+                                            </Button>
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={() => {
+                                                    if (aiSuggestion?.items && aiSuggestion.items.length > 0) {
+                                                        handleSaveThisLook();
+                                                    } else {
+                                                        setSuccessMessage('No recommendations to save. Get some recommendations first!');
+                                                        setTimeout(() => setSuccessMessage(null), 3000);
+                                                    }
+                                                }}
+                                                className="w-full justify-start text-purple-600 hover:text-purple-700 hover:bg-purple-50"
+                                            >
+                                                💾 Save this look
+                                            </Button>
+                                        </div>
+                                    </div>
+
+                                    {/* Style Learning Progress */}
+                                    <div>
+                                        <h4 className="font-medium text-gray-900 dark:text-white mb-3">Learning Progress</h4>
+                                        <div className="space-y-3">
+                                            <div className="flex items-center justify-between">
+                                                <span className="text-sm text-gray-600 dark:text-gray-400">Saved Outfits</span>
+                                                <Badge variant="outline">{savedOutfits.length}</Badge>
+                                            </div>
+                                            <div className="flex items-center justify-between">
+                                                <span className="text-sm text-gray-600 dark:text-gray-400">ML Confidence</span>
+                                                <Badge variant={mlConfidence > 0.7 ? "default" : mlConfidence > 0.4 ? "secondary" : "outline"}>
+                                                    {Math.round(mlConfidence * 100)}%
+                                                </Badge>
+                                            </div>
+                                            <div className="text-xs text-gray-500">
+                                                {savedOutfits.length === 0 
+                                                    ? "Save some outfits to help us learn your style!"
+                                                    : savedOutfits.length < 3
+                                                    ? "Keep saving outfits for better recommendations!"
+                                                    : "Great! We're learning your style preferences."
+                                                }
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </CardContent>
+                        </Card>
+
+                        {/* Container 6: My Saved Looks */}
+                        <Card className="border-gray-200 dark:border-gray-700">
+                            <CardHeader>
+                                <CardTitle className="text-xl flex items-center space-x-2">
+                                    <Heart className="h-5 w-5 text-pink-600" />
+                                    <span>My Saved Looks</span>
+                                </CardTitle>
+                                <CardDescription>Your favorite outfit combinations saved for easy access</CardDescription>
+                            </CardHeader>
+                            <CardContent>
+                                {savedOutfits.length === 0 ? (
+                                    <div className="text-center py-8">
+                                        <Heart className="h-12 w-12 text-gray-400 mx-auto mb-4" />
+                                        <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
+                                            No saved looks yet
+                                        </h3>
+                                        <p className="text-gray-600 dark:text-gray-400 mb-4">
+                                            Save your favorite outfit combinations to see them here
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                                        {savedOutfits.map((outfit) => (
+                                            <Card key={outfit.id} className="border-gray-200 dark:border-gray-700 hover:shadow-lg transition-shadow">
+                                                <CardHeader className="pb-3">
+                                                    <div className="flex items-start justify-between">
+                                                        <div className="flex-1">
+                                                            <CardTitle className="text-lg line-clamp-1" title={outfit.name}>
+                                                                {outfit.name}
+                                                            </CardTitle>
+                                                            <CardDescription className="text-sm text-gray-600 dark:text-gray-400">
+                                                                {outfit.occasion && (
+                                                                    <Badge variant="outline" className="mr-2">
+                                                                        {outfit.occasion}
+                                                                    </Badge>
+                                                                )}
+                                                                {outfit.created_at && new Date(outfit.created_at).toLocaleDateString()}
+                                                            </CardDescription>
+                                                        </div>
+                                                        <DropdownMenu>
+                                                            <DropdownMenuTrigger asChild>
+                                                                <Button variant="ghost" size="sm">
+                                                                    <MoreVertical className="h-4 w-4" />
+                                                                </Button>
+                                                            </DropdownMenuTrigger>
+                                                            <DropdownMenuContent align="end">
+                                                                <DropdownMenuItem onClick={() => {
+                                                                    // Load outfit items for re-recommendation
+                                                                    const outfitItems = wardrobeItems.filter(item => 
+                                                                        outfit.wardrobe_item_ids.includes(item.id)
+                                                                    );
+                                                                    setSelectedOutfitItems(outfitItems);
+                                                                    setIsSaveOutfitOpen(true);
+                                                                }}>
+                                                                    <Edit3 className="mr-2 h-4 w-4" />
+                                                                    Edit
+                                                                </DropdownMenuItem>
+                                                                <DropdownMenuItem 
+                                                                    className="text-red-600"
+                                                                    onClick={() => {
+                                                                        if (confirm('Are you sure you want to delete this saved look?')) {
+                                                                            // TODO: Implement delete functionality
+                                                                            console.log('Delete outfit:', outfit.id);
+                                                                        }
+                                                                    }}
+                                                                >
+                                                                    <Trash2 className="mr-2 h-4 w-4" />
+                                                                    Delete
+                                                                </DropdownMenuItem>
+                                                            </DropdownMenuContent>
+                                                        </DropdownMenu>
+                                                    </div>
+                                                </CardHeader>
+                                                <CardContent className="space-y-3">
+                                                    {/* Outfit Items Preview */}
+                                                    <div className="flex -space-x-2">
+                                                        {outfit.wardrobe_item_ids.slice(0, 3).map((itemId: number, index: number) => {
+                                                            const item = wardrobeItems.find(w => w.id === itemId);
+                                                            return item ? (
+                                                                <div key={index} className="relative">
+                                                                    <div className="w-12 h-12 bg-gray-100 dark:bg-gray-800 rounded-lg border-2 border-white dark:border-gray-700 flex items-center justify-center overflow-hidden">
+                                                                        {item.image_url ? (
+                                                                            <img 
+                                                                                src={item.image_url} 
+                                                                                alt={item.name}
+                                                                                className="w-full h-full object-cover"
+                                                                            />
+                                                                        ) : (
+                                                                            <Shirt className="h-6 w-6 text-gray-400" />
+                                                                        )}
+                                                                    </div>
+                                                                    {index === 2 && outfit.wardrobe_item_ids.length > 3 && (
+                                                                        <div className="absolute inset-0 bg-black bg-opacity-50 rounded-lg flex items-center justify-center">
+                                                                            <span className="text-white text-xs font-medium">
+                                                                                +{outfit.wardrobe_item_ids.length - 3}
+                                                                            </span>
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            ) : null;
+                                                        })}
+                                                    </div>
+
+                                                    {/* Outfit Description */}
+                                                    {outfit.description && (
+                                                        <p className="text-sm text-gray-600 dark:text-gray-400 line-clamp-2" title={outfit.description}>
+                                                            {outfit.description}
+                                                        </p>
+                                                    )}
+
+                                                    {/* Feedback Stats */}
+                                                    <div className="flex items-center justify-between text-xs text-gray-500">
+                                                        <span>
+                                                            {outfit.total_feedback_count || 0} feedback
+                                                        </span>
+                                                        <span>
+                                                            {outfit.positive_feedback_count || 0} positive
+                                                        </span>
+                                                    </div>
+
+                                                    {/* Action Buttons */}
+                                                    <div className="flex space-x-2 pt-2">
+                                                        <Button 
+                                                            variant="outline" 
+                                                            size="sm" 
+                                                            className="flex-1"
+                                                            onClick={() => {
+                                                                // TODO: Implement "Wear This" functionality
+                                                                console.log('Wear outfit:', outfit.id);
+                                                            }}
+                                                        >
+                                                            <Shirt className="mr-2 h-4 w-4" />
+                                                            Wear This
+                                                        </Button>
+                                                        <Button 
+                                                            variant="outline" 
+                                                            size="sm" 
+                                                            onClick={() => submitFeedback('liked', outfit.id)}
+                                                        >
+                                                            👍
+                                                        </Button>
+                                                    </div>
+                                                </CardContent>
+                                            </Card>
+                                        ))}
+                                    </div>
+                                )}
+                            </CardContent>
+                        </Card>
+
+                        {/* Container 7: Items Display */}
                         <Card className="border-gray-200 dark:border-gray-700">
                             <CardHeader>
                                 <div className="flex items-center justify-between">
@@ -1160,6 +1941,328 @@ export default function Wardrobe({ wardrobeItems }: WardrobeProps) {
                         </Card>
                 </div>
             </div>
+
+            {/* Save Outfit Dialog */}
+            <Dialog open={isSaveOutfitOpen} onOpenChange={setIsSaveOutfitOpen}>
+                <DialogContent className="sm:max-w-[500px]">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center space-x-2">
+                            <Save className="h-5 w-5 text-purple-600" />
+                            <span>Save This Look</span>
+                        </DialogTitle>
+                        <DialogDescription>
+                            Save this outfit combination to your collection for future reference.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="space-y-4">
+                        {/* Selected Items Preview */}
+                        <div>
+                            <Label className="text-sm font-medium">Selected Items:</Label>
+                            <div className="mt-2 space-y-2">
+                                {selectedOutfitItems.map((item, index) => (
+                                    <div key={index} className="flex items-center space-x-3 p-2 bg-gray-50 dark:bg-gray-800 rounded-lg">
+                                        <div className="w-10 h-10 bg-gray-200 dark:bg-gray-700 rounded-lg flex items-center justify-center">
+                                            {item.image_url ? (
+                                                <img 
+                                                    src={item.image_url} 
+                                                    alt={item.name}
+                                                    className="w-full h-full object-cover rounded-lg"
+                                                />
+                                            ) : (
+                                                <Shirt className="h-5 w-5 text-gray-400" />
+                                            )}
+                                        </div>
+                                        <div className="flex-1">
+                                            <p className="text-sm font-medium text-gray-900 dark:text-white">{item.name}</p>
+                                            <p className="text-xs text-gray-600 dark:text-gray-400">{item.brand} • {item.category}</p>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Outfit Details Form */}
+                        <div className="space-y-4">
+                            <div className="grid gap-2">
+                                <Label htmlFor="outfit-name">Outfit Name *</Label>
+                                <Input
+                                    id="outfit-name"
+                                    placeholder="e.g., Casual Summer Look"
+                                    value={data.name}
+                                    onChange={(e) => setData('name', e.target.value)}
+                                    maxLength={100}
+                                />
+                            </div>
+                            <div className="grid gap-2">
+                                <Label htmlFor="outfit-occasion">Occasion</Label>
+                                <Select value={data.category} onValueChange={(value) => setData('category', value)}>
+                                    <SelectTrigger>
+                                        <SelectValue placeholder="Select occasion" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="casual">Casual</SelectItem>
+                                        <SelectItem value="work">Work</SelectItem>
+                                        <SelectItem value="formal">Formal</SelectItem>
+                                        <SelectItem value="party">Party</SelectItem>
+                                        <SelectItem value="sport">Sport</SelectItem>
+                                        <SelectItem value="date">Date</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                            <div className="grid gap-2">
+                                <Label htmlFor="outfit-description">Description</Label>
+                                <Textarea
+                                    id="outfit-description"
+                                    placeholder="Any notes about this outfit..."
+                                    value={data.description}
+                                    onChange={(e) => setData('description', e.target.value)}
+                                    maxLength={200}
+                                    rows={3}
+                                />
+                            </div>
+                        </div>
+
+                        {/* Action Buttons */}
+                        <div className="flex justify-end space-x-2 pt-4">
+                            <Button 
+                                variant="outline" 
+                                onClick={() => setIsSaveOutfitOpen(false)}
+                            >
+                                Cancel
+                            </Button>
+                            <Button 
+                                onClick={async () => {
+                                    if (!data.name.trim()) {
+                                        setSuccessMessage('Please enter an outfit name.');
+                                        setTimeout(() => setSuccessMessage(null), 3000);
+                                        return;
+                                    }
+                                    
+                                    const success = await saveOutfit({
+                                        name: data.name,
+                                        description: data.description,
+                                        wardrobe_item_ids: selectedOutfitItems.map(item => item.id),
+                                        occasion: data.category,
+                                        weather_context: weather,
+                                        outfit_metadata: {
+                                            colors: [...new Set(selectedOutfitItems.map(item => item.color))],
+                                            categories: [...new Set(selectedOutfitItems.map(item => item.category))],
+                                            brands: [...new Set(selectedOutfitItems.map(item => item.brand))],
+                                        }
+                                    });
+                                    
+                                    if (success) {
+                                        setIsSaveOutfitOpen(false);
+                                        setData('name', '');
+                                        setData('description', '');
+                                        setData('category', '');
+                                        setSelectedOutfitItems([]);
+                                    }
+                                }}
+                                className="bg-purple-600 hover:bg-purple-700"
+                            >
+                                <Save className="mr-2 h-4 w-4" />
+                                Save Outfit
+                            </Button>
+                        </div>
+                    </div>
+                </DialogContent>
+            </Dialog>
+
+            {/* Style Preferences Dialog */}
+            <Dialog open={isPreferencesOpen} onOpenChange={setIsPreferencesOpen}>
+                <DialogContent className="sm:max-w-[600px] max-h-[90vh] overflow-y-auto">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center space-x-2">
+                            <Sparkles className="h-5 w-5 text-indigo-600" />
+                            <span>Style Preferences</span>
+                        </DialogTitle>
+                        <DialogDescription>
+                            Tell us about your style preferences to get better recommendations
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="space-y-6">
+                        {/* Preferred Colors */}
+                        <div>
+                            <Label className="text-base font-medium mb-3 block">Preferred Colors</Label>
+                            <div className="grid grid-cols-3 gap-2">
+                                {colors.map((color) => (
+                                    <Button
+                                        key={color}
+                                        variant={userPreferences.preferredColors.includes(color) ? "default" : "outline"}
+                                        size="sm"
+                                        onClick={() => togglePreference('preferredColors', color)}
+                                        className={`justify-start ${
+                                            userPreferences.preferredColors.includes(color)
+                                                ? 'bg-blue-600 text-white'
+                                                : ''
+                                        }`}
+                                    >
+                                        {color}
+                                    </Button>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Avoid Colors */}
+                        <div>
+                            <Label className="text-base font-medium mb-3 block">Colors to Avoid</Label>
+                            <div className="grid grid-cols-3 gap-2">
+                                {colors.map((color) => (
+                                    <Button
+                                        key={color}
+                                        variant={userPreferences.avoidColors.includes(color) ? "destructive" : "outline"}
+                                        size="sm"
+                                        onClick={() => togglePreference('avoidColors', color)}
+                                        className={`justify-start ${
+                                            userPreferences.avoidColors.includes(color)
+                                                ? 'bg-red-600 text-white'
+                                                : ''
+                                        }`}
+                                    >
+                                        {color}
+                                    </Button>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Preferred Categories */}
+                        <div>
+                            <Label className="text-base font-medium mb-3 block">Preferred Categories</Label>
+                            <div className="grid grid-cols-2 gap-2">
+                                {categories.map((category) => (
+                                    <Button
+                                        key={category}
+                                        variant={userPreferences.preferredCategories.includes(category) ? "default" : "outline"}
+                                        size="sm"
+                                        onClick={() => togglePreference('preferredCategories', category)}
+                                        className={`justify-start ${
+                                            userPreferences.preferredCategories.includes(category)
+                                                ? 'bg-green-600 text-white'
+                                                : ''
+                                        }`}
+                                    >
+                                        {category}
+                                    </Button>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Avoid Categories */}
+                        <div>
+                            <Label className="text-base font-medium mb-3 block">Categories to Avoid</Label>
+                            <div className="grid grid-cols-2 gap-2">
+                                {categories.map((category) => (
+                                    <Button
+                                        key={category}
+                                        variant={userPreferences.avoidCategories.includes(category) ? "destructive" : "outline"}
+                                        size="sm"
+                                        onClick={() => togglePreference('avoidCategories', category)}
+                                        className={`justify-start ${
+                                            userPreferences.avoidCategories.includes(category)
+                                                ? 'bg-red-600 text-white'
+                                                : ''
+                                        }`}
+                                    >
+                                        {category}
+                                    </Button>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Preferred Occasions */}
+                        <div>
+                            <Label className="text-base font-medium mb-3 block">Preferred Occasions</Label>
+                            <div className="grid grid-cols-2 gap-2">
+                                {['casual', 'work', 'formal', 'party', 'sport', 'date'].map((occasion) => (
+                                    <Button
+                                        key={occasion}
+                                        variant={userPreferences.preferredOccasions.includes(occasion) ? "default" : "outline"}
+                                        size="sm"
+                                        onClick={() => togglePreference('preferredOccasions', occasion)}
+                                        className={`justify-start capitalize ${
+                                            userPreferences.preferredOccasions.includes(occasion)
+                                                ? 'bg-purple-600 text-white'
+                                                : ''
+                                        }`}
+                                    >
+                                        {occasion}
+                                    </Button>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Style Notes */}
+                        <div>
+                            <Label htmlFor="style-notes" className="text-base font-medium mb-3 block">
+                                Style Notes
+                            </Label>
+                            <Textarea
+                                id="style-notes"
+                                placeholder="Tell us about your personal style, any specific preferences, or things you like to avoid..."
+                                value={userPreferences.styleNotes}
+                                onChange={(e) => setUserPreferences(prev => ({
+                                    ...prev,
+                                    styleNotes: e.target.value
+                                }))}
+                                rows={4}
+                                maxLength={500}
+                            />
+                            <p className="text-xs text-gray-500 mt-1">
+                                {userPreferences.styleNotes.length}/500 characters
+                            </p>
+                        </div>
+
+                        {/* Current Preferences Summary */}
+                        <div className="bg-gray-50 dark:bg-gray-800 p-4 rounded-lg">
+                            <h4 className="font-medium text-gray-900 dark:text-white mb-2">Current Preferences Summary</h4>
+                            <div className="space-y-1 text-sm text-gray-600 dark:text-gray-400">
+                                <p><strong>Preferred Colors:</strong> {userPreferences.preferredColors.join(', ') || 'None selected'}</p>
+                                <p><strong>Avoid Colors:</strong> {userPreferences.avoidColors.join(', ') || 'None selected'}</p>
+                                <p><strong>Preferred Categories:</strong> {userPreferences.preferredCategories.join(', ') || 'None selected'}</p>
+                                <p><strong>Avoid Categories:</strong> {userPreferences.avoidCategories.join(', ') || 'None selected'}</p>
+                                <p><strong>Occasions:</strong> {userPreferences.preferredOccasions.join(', ') || 'None selected'}</p>
+                            </div>
+                        </div>
+
+                        {/* Action Buttons */}
+                        <div className="flex justify-end space-x-2 pt-4">
+                            <Button 
+                                variant="outline" 
+                                onClick={() => setIsPreferencesOpen(false)}
+                            >
+                                Cancel
+                            </Button>
+                            <Button 
+                                onClick={async () => {
+                                    const success = await saveUserPreferences(userPreferences);
+                                    if (success) {
+                                        setIsPreferencesOpen(false);
+                                        // Refresh recommendations with new preferences
+                                        if (weather && wardrobeItems.length > 0) {
+                                            generateAISuggestion();
+                                        }
+                                    }
+                                }}
+                                disabled={isSavingPreferences}
+                                className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                                {isSavingPreferences ? (
+                                    <>
+                                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2"></div>
+                                        Saving...
+                                    </>
+                                ) : (
+                                    <>
+                                        <Save className="mr-2 h-4 w-4" />
+                                        Save Preferences
+                                    </>
+                                )}
+                            </Button>
+                        </div>
+                    </div>
+                </DialogContent>
+            </Dialog>
         </AppLayout>
     );
 }

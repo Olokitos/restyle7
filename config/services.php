@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    'huggingface' => [
+        'api_key' => env('HUGGINGFACE_API_KEY'),
+        'model_url' => env('HUGGINGFACE_MODEL_URL'),
+    ],
+
 ];

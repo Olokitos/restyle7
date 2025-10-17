@@ -190,6 +190,16 @@ Route::middleware(['auth', 'verified'])->group(function () {
             'is_active' => $product->status === 'active'
         ]);
     });
+    
+    // AI Recommender API Routes
+    Route::prefix('api')->group(function () {
+        Route::post('ai-recommendations', [App\Http\Controllers\AIRecommenderController::class, 'getRecommendations'])->name('api.ai-recommendations');
+        Route::post('outfits/save', [App\Http\Controllers\AIRecommenderController::class, 'saveOutfit'])->name('api.outfits.save');
+        Route::get('outfits/saved', [App\Http\Controllers\AIRecommenderController::class, 'getSavedOutfits'])->name('api.outfits.saved');
+        Route::post('outfits/feedback', [App\Http\Controllers\AIRecommenderController::class, 'submitFeedback'])->name('api.outfits.feedback');
+        Route::get('user-preferences', [App\Http\Controllers\AIRecommenderController::class, 'getUserPreferences'])->name('api.user-preferences');
+        Route::post('user-preferences', [App\Http\Controllers\AIRecommenderController::class, 'saveUserPreferences'])->name('api.user-preferences.save');
+    });
 });
 
 // Admin routes
