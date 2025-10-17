@@ -20,16 +20,18 @@ class AIRecommenderController extends Controller
     public function getRecommendations(Request $request): JsonResponse
     {
         try {
-            $request->validate([
-                'weather' => 'required|array',
-                'occasion' => 'nullable|string',
-                'max_recommendations' => 'nullable|integer|min:1|max:20',
-            ]);
+        $request->validate([
+            'weather' => 'required|array',
+            'occasion' => 'nullable|string',
+            'max_recommendations' => 'nullable|integer|min:1|max:20',
+            'user_preferences' => 'nullable|array',
+        ]);
 
             $user = auth()->user();
             $weatherData = $request->input('weather');
             $occasion = $request->input('occasion', 'casual');
             $maxRecommendations = $request->input('max_recommendations', 6);
+            $userPreferences = $request->input('user_preferences', []);
             
             // Get user's wardrobe items
             $wardrobeItems = WardrobeItem::where('user_id', $user->id)->get();
@@ -43,7 +45,10 @@ class AIRecommenderController extends Controller
             }
 
             // Apply weather-based filtering first
-            $filteredItems = $this->applyWeatherFiltering($wardrobeItems, $weatherData, $maxRecommendations);
+            $weatherFilteredItems = $this->applyWeatherFiltering($wardrobeItems, $weatherData, $maxRecommendations);
+            
+            // Apply style preferences filtering
+            $filteredItems = $this->applyStylePreferencesFiltering($weatherFilteredItems, $userPreferences, $maxRecommendations);
             
             // Get user's saved outfits for context
             $savedOutfits = SavedOutfit::where('user_id', $user->id)
@@ -77,7 +82,7 @@ class AIRecommenderController extends Controller
                 })->toArray(),
                 'weather_context' => $weatherData,
                 'occasion' => $occasion,
-                'user_preferences' => $this->getUserPreferencesFromFeedback($user->id),
+                'user_preferences' => $this->combineUserPreferences($userPreferences, $this->getUserPreferencesFromFeedback($user->id)),
             ];
 
             // Call Hugging Face API
@@ -307,29 +312,41 @@ class AIRecommenderController extends Controller
      */
     private function generateWeatherBasedRecommendations($filteredItems, $weatherData, $maxRecommendations = 6)
     {
-        $recommendations = [];
         $temp = $weatherData['main']['temp'] ?? 20;
         $condition = strtolower($weatherData['weather'][0]['main'] ?? '');
         
-        // Select top items based on weather and max recommendations
-        $selectedItems = $filteredItems->take($maxRecommendations)->map(function ($item) {
-            return [
-                'id' => $item->id,
-                'name' => $item->name,
-                'brand' => $item->brand,
-                'category' => $item->category,
-                'color' => $item->color,
-                'size' => $item->size,
-                'image_url' => $item->image_url,
-                'description' => $item->description,
-            ];
-        })->toArray();
-
-        $message = "Perfect weather! Here are some great outfit options.";
+        // Group items by category
+        $itemsByCategory = $filteredItems->groupBy(function ($item) {
+            $category = strtolower($item->category);
+            if (str_contains($category, 'shirt') || str_contains($category, 'blouse') || str_contains($category, 'top')) {
+                return 'tops';
+            } elseif (str_contains($category, 'pant') || str_contains($category, 'jean') || str_contains($category, 'short')) {
+                return 'bottoms';
+            } elseif (str_contains($category, 'shoe') || str_contains($category, 'sneaker') || str_contains($category, 'boot')) {
+                return 'shoes';
+            } elseif (str_contains($category, 'dress')) {
+                return 'dresses';
+            } else {
+                return 'accessories';
+            }
+        });
+        
+        $outfits = [];
+        $maxOutfits = min(3, $maxRecommendations); // Generate 3 complete outfits
+        
+        // Generate outfit combinations
+        for ($i = 0; $i < $maxOutfits; $i++) {
+            $outfit = $this->createOutfitCombination($itemsByCategory, $temp, $condition, $i);
+            if ($outfit) {
+                $outfits[] = $outfit;
+            }
+        }
+        
+        $message = "Here are some complete outfit combinations for you!";
         if ($temp > 30) {
-            $message = "It's hot! Stay cool with these light, breathable options.";
+            $message = "Stay cool with these complete summer outfit combinations!";
         } elseif ($temp < 15) {
-            $message = "It's chilly! Layer up with these warm clothing options.";
+            $message = "Stay warm with these complete winter outfit combinations!";
         }
 
         if (str_contains($condition, 'rain')) {
@@ -338,9 +355,160 @@ class AIRecommenderController extends Controller
 
         return [
             'message' => $message,
-            'items' => $selectedItems,
-            'reason' => "Weather-based recommendation (temp: {$temp}°C, condition: {$condition})",
+            'outfits' => $outfits,
+            'reason' => "Weather-based outfit combinations (temp: {$temp}°C, condition: {$condition})",
         ];
+    }
+    
+    /**
+     * Create a single outfit combination
+     */
+    private function createOutfitCombination($itemsByCategory, $temp, $condition, $outfitIndex)
+    {
+        $outfit = [
+            'id' => 'outfit_' . ($outfitIndex + 1),
+            'name' => 'Outfit ' . ($outfitIndex + 1),
+            'items' => [],
+            'description' => '',
+            'style' => '',
+            'emoji' => ''
+        ];
+        
+        // Choose items based on temperature and style
+        $styles = [
+            ['name' => 'Casual Minimalist', 'emoji' => '👕', 'tops' => ['shirt', 'blouse'], 'bottoms' => ['pants', 'chinos'], 'shoes' => ['sneakers', 'loafers']],
+            ['name' => 'Smart Casual', 'emoji' => '👔', 'tops' => ['polo', 'shirt'], 'bottoms' => ['shorts', 'pants'], 'shoes' => ['loafers', 'sneakers']],
+            ['name' => 'Streetwear', 'emoji' => '👟', 'tops' => ['hoodie', 'sweatshirt'], 'bottoms' => ['jeans', 'pants'], 'shoes' => ['sneakers', 'boots']]
+        ];
+        
+        $style = $styles[$outfitIndex % count($styles)];
+        $outfit['style'] = $style['name'];
+        $outfit['emoji'] = $style['emoji'];
+        
+        // Select top
+        $top = $this->selectItemByCategory($itemsByCategory['tops'] ?? collect(), $style['tops'], $temp);
+        if ($top) {
+            $outfit['items'][] = $top;
+        }
+        
+        // Select bottom
+        $bottom = $this->selectItemByCategory($itemsByCategory['bottoms'] ?? collect(), $style['bottoms'], $temp);
+        if ($bottom) {
+            $outfit['items'][] = $bottom;
+        }
+        
+        // Select shoes
+        $shoes = $this->selectItemByCategory($itemsByCategory['shoes'] ?? collect(), $style['shoes'], $temp);
+        if ($shoes) {
+            $outfit['items'][] = $shoes;
+        }
+        
+        // If we have a dress, use it instead of top + bottom
+        if (($itemsByCategory['dresses'] ?? collect())->isNotEmpty()) {
+            $dress = $itemsByCategory['dresses']->first();
+            $outfit['items'] = [[
+                'id' => $dress->id,
+                'name' => $dress->name,
+                'category' => $dress->category,
+                'color' => $dress->color,
+                'emoji' => '👗'
+            ]];
+            if ($shoes) {
+                $outfit['items'][] = $shoes;
+            }
+        }
+        
+        // Generate description
+        $outfit['description'] = $this->generateOutfitDescription($outfit['items'], $style['name'], $temp);
+        
+        return count($outfit['items']) >= 2 ? $outfit : null; // Only return if we have at least 2 items
+    }
+    
+    /**
+     * Select an item from a category based on style preferences and temperature
+     */
+    private function selectItemByCategory($items, $preferredCategories, $temp)
+    {
+        if ($items->isEmpty()) return null;
+        
+        // Filter by preferred categories
+        $filtered = $items->filter(function ($item) use ($preferredCategories) {
+            $category = strtolower($item->category);
+            foreach ($preferredCategories as $pref) {
+                if (str_contains($category, strtolower($pref))) {
+                    return true;
+                }
+            }
+            return false;
+        });
+        
+        // If no preferred categories match, use any item
+        if ($filtered->isEmpty()) {
+            $filtered = $items;
+        }
+        
+        // Select based on temperature
+        if ($temp > 25) {
+            // Hot weather - prefer lighter colors and materials
+            $filtered = $filtered->filter(function ($item) {
+                $color = strtolower($item->color);
+                return str_contains($color, 'white') || str_contains($color, 'light') || 
+                       str_contains($color, 'beige') || str_contains($color, 'cream');
+            });
+        } elseif ($temp < 15) {
+            // Cold weather - prefer darker colors
+            $filtered = $filtered->filter(function ($item) {
+                $color = strtolower($item->color);
+                return str_contains($color, 'black') || str_contains($color, 'navy') || 
+                       str_contains($color, 'dark') || str_contains($color, 'brown');
+            });
+        }
+        
+        return $filtered->first() ? [
+            'id' => $filtered->first()->id,
+            'name' => $filtered->first()->name,
+            'category' => $filtered->first()->category,
+            'color' => $filtered->first()->color,
+            'emoji' => $this->getItemEmoji($filtered->first()->category)
+        ] : null;
+    }
+    
+    /**
+     * Get emoji for item category
+     */
+    private function getItemEmoji($category)
+    {
+        $category = strtolower($category);
+        if (str_contains($category, 'shirt') || str_contains($category, 'blouse')) return '👕';
+        if (str_contains($category, 'polo')) return '👕';
+        if (str_contains($category, 'hoodie') || str_contains($category, 'sweatshirt')) return '👕';
+        if (str_contains($category, 'pant') || str_contains($category, 'chino')) return '👖';
+        if (str_contains($category, 'jean')) return '👖';
+        if (str_contains($category, 'short')) return '🩳';
+        if (str_contains($category, 'shoe') || str_contains($category, 'sneaker')) return '👟';
+        if (str_contains($category, 'loafer')) return '👞';
+        if (str_contains($category, 'boot')) return '👢';
+        if (str_contains($category, 'dress')) return '👗';
+        return '👕';
+    }
+    
+    /**
+     * Generate outfit description
+     */
+    private function generateOutfitDescription($items, $style, $temp)
+    {
+        $itemNames = [];
+        $colors = [];
+        
+        foreach ($items as $item) {
+            $itemNames[] = $item['color'] . ' ' . $item['name'];
+            $colors[] = $item['color'];
+        }
+        
+        $colorText = implode(' and ', array_unique($colors));
+        $tempText = $temp > 25 ? 'sunny weather' : ($temp < 15 ? 'cool weather' : 'moderate weather');
+        
+        return ucfirst($style) . ' style with ' . $colorText . ' tones, perfect for ' . $tempText . '.';
     }
 
     /**
@@ -437,6 +605,9 @@ class AIRecommenderController extends Controller
                 'styleNotes' => '',
                 'avoidColors' => [],
                 'avoidCategories' => [],
+                'bodyType' => '',
+                'height' => '',
+                'weight' => '',
             ];
 
             return response()->json([
@@ -473,6 +644,10 @@ class AIRecommenderController extends Controller
                 'preferences.styleNotes' => 'string|max:500',
                 'preferences.avoidColors' => 'array',
                 'preferences.avoidCategories' => 'array',
+                // Personal attributes
+                'preferences.bodyType' => 'nullable|string|in:petite,athletic,curvy,tall,plus-size',
+                'preferences.height' => 'nullable|string|in:short,average,tall',
+                'preferences.weight' => 'nullable|string|in:underweight,normal,overweight,obese',
             ]);
 
             $user = auth()->user();
@@ -513,5 +688,216 @@ class AIRecommenderController extends Controller
                 'message' => 'Failed to save preferences: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    /**
+     * Apply style preferences filtering to wardrobe items
+     */
+    private function applyStylePreferencesFiltering($wardrobeItems, $userPreferences, $maxRecommendations = 6)
+    {
+        if (empty($userPreferences)) {
+            return $wardrobeItems->take($maxRecommendations);
+        }
+
+        $filteredItems = collect();
+        $preferredColors = $userPreferences['preferredColors'] ?? [];
+        $preferredCategories = $userPreferences['preferredCategories'] ?? [];
+        $avoidColors = $userPreferences['avoidColors'] ?? [];
+        $avoidCategories = $userPreferences['avoidCategories'] ?? [];
+        $bodyType = $userPreferences['bodyType'] ?? '';
+        $height = $userPreferences['height'] ?? '';
+        $weight = $userPreferences['weight'] ?? '';
+
+        // First pass: Filter out avoided items
+        $items = $wardrobeItems->filter(function ($item) use ($avoidColors, $avoidCategories) {
+            $color = strtolower($item->color ?? '');
+            $category = strtolower($item->category ?? '');
+            
+            // Skip if color is in avoid list
+            foreach ($avoidColors as $avoidColor) {
+                if (str_contains($color, strtolower($avoidColor))) {
+                    return false;
+                }
+            }
+            
+            // Skip if category is in avoid list
+            foreach ($avoidCategories as $avoidCategory) {
+                if (str_contains($category, strtolower($avoidCategory))) {
+                    return false;
+                }
+            }
+            
+            return true;
+        });
+
+        // Second pass: Prioritize preferred items
+        $preferredItems = $items->filter(function ($item) use ($preferredColors, $preferredCategories) {
+            $color = strtolower($item->color ?? '');
+            $category = strtolower($item->category ?? '');
+            
+            // Check if color is preferred
+            foreach ($preferredColors as $preferredColor) {
+                if (str_contains($color, strtolower($preferredColor))) {
+                    return true;
+                }
+            }
+            
+            // Check if category is preferred
+            foreach ($preferredCategories as $preferredCategory) {
+                if (str_contains($category, strtolower($preferredCategory))) {
+                    return true;
+                }
+            }
+            
+            return false;
+        });
+
+        // Third pass: Apply personal attributes filtering
+        $personalFilteredItems = $this->applyPersonalAttributesFiltering($items, $bodyType, $height, $weight);
+
+        // Combine preferred items with personal attributes filtered items
+        $finalItems = $preferredItems->merge($personalFilteredItems)->unique('id');
+        
+        // If we have preferred items, prioritize them, otherwise use all filtered items
+        if ($preferredItems->isNotEmpty()) {
+            $filteredItems = $preferredItems->take($maxRecommendations);
+            $remaining = $maxRecommendations - $filteredItems->count();
+            if ($remaining > 0) {
+                $filteredItems = $filteredItems->merge($personalFilteredItems->take($remaining));
+            }
+        } else {
+            $filteredItems = $personalFilteredItems->take($maxRecommendations);
+        }
+
+        return $filteredItems->take($maxRecommendations);
+    }
+
+    /**
+     * Apply personal attributes filtering
+     */
+    private function applyPersonalAttributesFiltering($items, $bodyType, $height, $weight)
+    {
+        if (empty($bodyType) && empty($height) && empty($weight)) {
+            return $items;
+        }
+
+        return $items->filter(function ($item) use ($bodyType, $height, $weight) {
+            $category = strtolower($item->category ?? '');
+            $size = strtolower($item->size ?? '');
+            
+            // Body type filtering
+            if ($bodyType) {
+                switch ($bodyType) {
+                    case 'petite':
+                        // Prefer smaller sizes, fitted items
+                        if (str_contains($category, 'dress') || str_contains($category, 'shirt')) {
+                            return true;
+                        }
+                        break;
+                    case 'athletic':
+                        // Prefer sporty, fitted items
+                        if (str_contains($category, 'athletic') || str_contains($category, 'sport')) {
+                            return true;
+                        }
+                        break;
+                    case 'curvy':
+                        // Prefer items that flatter curves
+                        if (str_contains($category, 'dress') || str_contains($category, 'blouse')) {
+                            return true;
+                        }
+                        break;
+                    case 'tall':
+                        // Prefer longer items
+                        if (str_contains($category, 'dress') || str_contains($category, 'pants')) {
+                            return true;
+                        }
+                        break;
+                    case 'plus-size':
+                        // Prefer comfortable, flattering items
+                        if (str_contains($category, 'dress') || str_contains($category, 'blouse')) {
+                            return true;
+                        }
+                        break;
+                }
+            }
+            
+            // Height filtering
+            if ($height) {
+                switch ($height) {
+                    case 'short':
+                        // Prefer items that don't overwhelm
+                        if (str_contains($category, 'shirt') || str_contains($category, 'blouse')) {
+                            return true;
+                        }
+                        break;
+                    case 'tall':
+                        // Prefer longer items
+                        if (str_contains($category, 'dress') || str_contains($category, 'pants')) {
+                            return true;
+                        }
+                        break;
+                }
+            }
+            
+            // Weight filtering
+            if ($weight) {
+                switch ($weight) {
+                    case 'underweight':
+                        // Prefer items that add volume
+                        if (str_contains($category, 'dress') || str_contains($category, 'blouse')) {
+                            return true;
+                        }
+                        break;
+                    case 'overweight':
+                    case 'obese':
+                        // Prefer flattering, comfortable items
+                        if (str_contains($category, 'dress') || str_contains($category, 'blouse')) {
+                            return true;
+                        }
+                        break;
+                }
+            }
+            
+            return true; // Default to include if no specific match
+        });
+    }
+
+    /**
+     * Combine user preferences from form with feedback-based preferences
+     */
+    private function combineUserPreferences($formPreferences, $feedbackPreferences)
+    {
+        $combined = [
+            'preferred_colors' => array_merge(
+                $formPreferences['preferredColors'] ?? [],
+                $feedbackPreferences['preferred_colors'] ?? []
+            ),
+            'preferred_categories' => array_merge(
+                $formPreferences['preferredCategories'] ?? [],
+                $feedbackPreferences['preferred_categories'] ?? []
+            ),
+            'preferred_brands' => array_merge(
+                $formPreferences['preferredBrands'] ?? [],
+                $feedbackPreferences['preferred_brands'] ?? []
+            ),
+            'preferred_occasions' => array_merge(
+                $formPreferences['preferredOccasions'] ?? [],
+                $feedbackPreferences['preferred_occasions'] ?? []
+            ),
+            'avoid_colors' => $formPreferences['avoidColors'] ?? [],
+            'avoid_categories' => $formPreferences['avoidCategories'] ?? [],
+            'body_type' => $formPreferences['bodyType'] ?? '',
+            'height' => $formPreferences['height'] ?? '',
+            'weight' => $formPreferences['weight'] ?? '',
+            'style_notes' => $formPreferences['styleNotes'] ?? '',
+        ];
+
+        // Remove duplicates and limit to top preferences
+        foreach (['preferred_colors', 'preferred_categories', 'preferred_brands', 'preferred_occasions'] as $key) {
+            $combined[$key] = array_unique($combined[$key]);
+            $combined[$key] = array_slice($combined[$key], 0, 10); // Limit to top 10
+        }
+
+        return $combined;
     }
 }

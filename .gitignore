@@ -12,7 +12,7 @@
 /vendor
 .DS_Store
 
-
+/.env
 .phpactor.json
 .phpunit.result.cache
 Homestead.json
